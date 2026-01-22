@@ -26692,598 +26692,746 @@ kk = () => {
     const segments = path.split("/");
     const id = segments[segments.length - 1];
 
-    const [r, o] = N.useState([]);
-    const [s, f] = N.useState(true);
-    const [d, y] = N.useState(null);
-    const [p, m] = N.useState(null);
-    const [e, u] = N.useState(null);
+    const [events, setEvents] = N.useState([]);
+    const [isLoading, setIsLoading] = N.useState(true);
+    const [error, setError] = N.useState(null);
+    const [eventId, setEventId] = N.useState(null);
+    const [eventData, setEventData] = N.useState(null);
     const [currentImageIndex, setCurrentImageIndex] = N.useState(0);
-    
-    // New state for currently playing video
     const [playingVideoIndex, setPlayingVideoIndex] = N.useState(null);
+    const [iframeSources, setIframeSources] = N.useState({});
 
-    // Auto slide interval
+    // 1. Function to extract YouTube video ID from URL
+    const getYouTubeVideoId = (url) => {
+        if (!url) return null;
+        
+        const patterns = [
+            /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)/,
+            /youtube\.com\/v\/([^&\n?#]+)/,
+            /youtube\.com\/shorts\/([^&\n?#]+)/
+        ];
+        
+        for (const pattern of patterns) {
+            const match = url.match(pattern);
+            if (match && match[1]) {
+                return match[1];
+            }
+        }
+        
+        return null;
+    };
+
+    // 2. Function to get YouTube embed URL
+    const getYouTubeEmbedUrl = (url, autoplay = false) => {
+        const videoId = getYouTubeVideoId(url);
+        if (!videoId) return null;
+        
+        const origin = window.location.origin;
+        return `https://www.youtube.com/embed/${videoId}?rel=0&modestbranding=1&enablejsapi=1&origin=${origin}&playsinline=1${autoplay ? '&autoplay=1' : ''}&mute=1`;
+    };
+
+    // 3. Function to get YouTube thumbnail
+    const getYouTubeThumbnail = (url) => {
+        const videoId = getYouTubeVideoId(url);
+        if (!videoId) return null;
+        
+        return `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+    };
+
+    // 4. Function to stop YouTube video safely
+    const stopYouTubeVideo = (index) => {
+        // Remove iframe source from state
+        setIframeSources(prev => {
+            const newSources = { ...prev };
+            delete newSources[index];
+            return newSources;
+        });
+        
+        // Send stop commands to iframe if it still exists
+        setTimeout(() => {
+            const iframe = document.getElementById(`youtube-player-${index}`);
+            if (iframe && iframe.contentWindow) {
+                try {
+                    const stopCommands = [
+                        '{"event":"command","func":"stopVideo","args":""}',
+                        '{"event":"command","func":"pauseVideo","args":""}',
+                        '{"event":"command","func":"mute","args":""}'
+                    ];
+                    
+                    stopCommands.forEach(cmd => {
+                        iframe.contentWindow.postMessage(cmd, '*');
+                    });
+                    
+                    // Clear iframe src
+                    iframe.src = 'about:blank';
+                } catch (e) {
+                    console.warn('Error stopping video:', e);
+                }
+            }
+        }, 0);
+        
+        setPlayingVideoIndex(null);
+    };
+
+    // 5. Function to handle video play
+    const handlePlayVideo = (index) => {
+        // If clicking the same video that's playing, stop it
+        if (playingVideoIndex === index) {
+            stopYouTubeVideo(index);
+            return;
+        }
+        
+        // First stop any currently playing video
+        if (playingVideoIndex !== null) {
+            stopYouTubeVideo(playingVideoIndex);
+        }
+        
+        // Get video URL from event data
+        const videoUrl = eventData?.video?.[index]?.video;
+        if (!videoUrl) return;
+        
+        const embedUrl = getYouTubeEmbedUrl(videoUrl, true);
+        if (!embedUrl) return;
+        
+        // Set the iframe source in state
+        setIframeSources(prev => ({
+            ...prev,
+            [index]: embedUrl
+        }));
+        
+        // Set new video to play
+        setPlayingVideoIndex(index);
+    };
+
+    // 6. Function to handle video stop/close
+    const handleStopVideo = (index) => {
+        stopYouTubeVideo(index);
+    };
+
+    // 7. Function to handle YouTube player state changes
+    const handleYouTubeMessage = (event) => {
+        // Security check - only accept messages from YouTube
+        if (!event.origin.includes('youtube.com') && !event.origin.includes('youtu.be')) {
+            return;
+        }
+        
+        try {
+            const data = JSON.parse(event.data);
+            
+            // Handle YouTube player state changes
+            if (data.event === 'infoDelivery' && data.info && data.info.playerState !== undefined) {
+                const playerState = data.info.playerState;
+                
+                // Player state: 1=playing, 2=paused, 0=ended
+                if (playerState === 2 || playerState === 0) { // Paused or ended
+                    const iframe = event.source.frameElement;
+                    if (iframe && iframe.id) {
+                        const match = iframe.id.match(/youtube-player-(\d+)/);
+                        if (match) {
+                            const index = parseInt(match[1]);
+                            // Stop the video by updating state
+                            setTimeout(() => {
+                                setPlayingVideoIndex(null);
+                                setIframeSources(prev => {
+                                    const newSources = { ...prev };
+                                    delete newSources[index];
+                                    return newSources;
+                                });
+                            }, 100);
+                        }
+                    }
+                }
+            }
+        } catch (e) {
+            // Not a JSON message or not YouTube message
+        }
+    };
+
+    // 8. Function to fetch event data
+    const fetchEventData = async () => {
+        if (!eventId) return;
+
+        try {
+            setIsLoading(true);
+            setError(null);
+
+            const lang = localStorage.getItem('lang') || 
+                        localStorage.getItem('language') || 
+                        (window.location.pathname.includes('/ar/') ? 'ar' : 'en') || 
+                        'en';
+            
+            const headers = {
+                'lang': lang,
+                'Accept-Language': lang
+            };
+
+            // Fetch all events
+            const eventsResponse = await yt.get("https://www.in-group.iq/api/events", { headers });
+            setEvents(eventsResponse.data?.data || []);
+
+            // Fetch specific event
+            const eventResponse = await yt.get(
+                `https://www.in-group.iq/api/event?id=${eventId}`,
+                { headers }
+            );
+            setEventData(eventResponse.data);
+
+        } catch (error) {
+            console.error("Error fetching data:", error);
+            setError("Failed to fetch data");
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    // 9. Function to go to specific image in gallery
+    const goToImage = (index) => {
+        setCurrentImageIndex(index);
+    };
+
+    // 10. Function to render loading state
+    const renderLoading = () => {
+        return x.jsx("div", {
+            className: "fixed inset-0 bg-white z-50 flex justify-center items-center",
+            children: x.jsx("div", {
+                className: "w-16 h-16 border-4 border-[#005774] border-t-transparent rounded-full animate-spin"
+            })
+        });
+    };
+
+    // 11. Function to render error state
+    const renderError = () => {
+        return x.jsx("div", { 
+            className: "p-4 text-red-600 text-center",
+            children: error 
+        });
+    };
+
+    // 12. Function to render not found state
+    const renderNotFound = () => {
+        return x.jsx("div", {
+            className: "p-4 text-center text-gray-600",
+            children: "Event not found"
+        });
+    };
+
+    // 13. Function to render video grid for desktop
+    const renderDesktopVideoGrid = () => {
+        if (!eventData?.video || !Array.isArray(eventData.video) || eventData.video.length === 0) {
+            return null;
+        }
+        
+        return x.jsxs("div", {
+            className: "mt-[2rem]",
+            children: [
+                eventData?.video_title && x.jsx("h2", {
+                    className: "font-bold text-[1.5rem] text-[#333333] mb-4",
+                    children: eventData.video_title
+                }),
+                
+                x.jsx("div", {
+                    className: "grid lg:grid-cols-2 grid-cols-1 gap-6",
+                    children: eventData.video.map((videoItem, index) => {
+                        const youtubeThumbnail = getYouTubeThumbnail(videoItem.video) || videoItem.image;
+                        const isPlaying = playingVideoIndex === index;
+                        const iframeSrc = iframeSources[index];
+                        
+                        return x.jsxs("div", {
+                            key: index,
+                            className: "relative overflow-hidden rounded-2xl shadow-lg",
+                            children: [
+                                // Display YouTube player when playing
+                                isPlaying && iframeSrc ? (
+                                    x.jsxs("div", {
+                                        className: "relative w-full h-[20rem] bg-black",
+                                        children: [
+                                            x.jsx("iframe", {
+                                                id: `youtube-player-${index}`,
+                                                src: iframeSrc,
+                                                className: "w-full h-full",
+                                                frameBorder: "0",
+                                                allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture",
+                                                allowFullScreen: true,
+                                                title: `YouTube video ${index + 1}`
+                                            }),
+                                            
+                                            x.jsx("button", {
+                                                onClick: () => handleStopVideo(index),
+                                                className: "absolute top-3 right-3 z-10 bg-red-600 text-white rounded-full w-10 h-10 flex items-center justify-center hover:bg-red-700 transition-all shadow-lg",
+                                                style:{
+                                                  width:'1.5rem',
+                                                  height:'1.5rem'
+                                                },
+                                                children: x.jsx("span", {
+                                                    className: "text-xl font-bold",
+                                                    children: "✕"
+                                                })
+                                            })
+                                        ]
+                                    })
+                                ) : (
+                                    // Display thumbnail image
+                                    x.jsxs("div", {
+                                        className: "relative cursor-pointer group h-[20rem]",
+                                        onClick: () => handlePlayVideo(index),
+                                        children: [
+                                            x.jsx("img", {
+                                                src: youtubeThumbnail,
+                                                alt: `Video thumbnail ${index + 1}`,
+                                                className: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                            }),
+                                            
+                                            x.jsx("div", {
+                                                className: "absolute inset-0 flex justify-center items-center  bg-opacity-30 group-hover:bg-opacity-20 transition-all",
+                                                children: x.jsx("div", {
+                                                    className: "bg-white bg-opacity-90 rounded-full flex justify-center items-center shadow-xl group-hover:scale-110 transition-transform duration-300",
+                                                    style:{
+                                                      width:'4rem',
+                                                      height:'4rem'
+                                                    },
+                                                    children: x.jsx("span", {
+                                                        className: "text-2xl text-[#005774] ml-2",
+                                                        children: "▶"
+                                                    })
+                                                })
+                                            }),
+                                            
+                                            videoItem.title && x.jsx("div", {
+                                                className: "absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-4",
+                                                children: x.jsx("h3", {
+                                                    className: "text-white font-semibold text-lg",
+                                                    children: videoItem.title
+                                                })
+                                            }),
+                                            
+                                          
+                                        ]
+                                    })
+                                )
+                            ]
+                        });
+                    })
+                })
+            ]
+        });
+    };
+
+    // 14. Function to render video grid for mobile
+    const renderMobileVideoGrid = () => {
+        if (!eventData?.video || !Array.isArray(eventData.video) || eventData.video.length === 0) {
+            return null;
+        }
+        
+        return x.jsxs("div", {
+            className: "mt-[2rem]",
+            children: [
+                eventData?.video_title && x.jsx("h2", {
+                    className: "font-bold text-[1.5rem] text-[#333333] mb-4",
+                    children: eventData.video_title
+                }),
+                
+                x.jsx("div", {
+                    className: "grid grid-cols-1 gap-6",
+                    children: eventData.video.map((videoItem, index) => {
+                        const youtubeThumbnail = getYouTubeThumbnail(videoItem.video) || videoItem.image;
+                        const isPlaying = playingVideoIndex === index;
+                        const iframeSrc = iframeSources[index];
+                        
+                        return x.jsxs("div", {
+                            key: index,
+                            className: "relative overflow-hidden rounded-2xl shadow-lg",
+                            children: [
+                                isPlaying && iframeSrc ? (
+                                    x.jsxs("div", {
+                                        className: "relative w-full h-[15rem] bg-black",
+                                        children: [
+                                            x.jsx("iframe", {
+                                                id: `youtube-player-${index}`,
+                                                src: iframeSrc,
+                                                className: "w-full h-full",
+                                                frameBorder: "0",
+                                                allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture",
+                                                allowFullScreen: true,
+                                                title: `YouTube video ${index + 1}`
+                                            }),
+                                            
+                                            x.jsx("button", {
+                                                onClick: () => handleStopVideo(index),
+                                                className: "absolute top-2 right-2 z-10 bg-red-600 text-white rounded-full w-8 h-8 flex items-center justify-center hover:bg-red-700 transition-all",
+                                                style:{
+                                                  width:'1.5rem',
+                                                  height:'1.5rem'
+                                                },
+                                                children: x.jsx("span", {
+                                                    className: "text-lg font-bold",
+                                                    children: "✕"
+                                                })
+                                            })
+                                        ]
+                                    })
+                                ) : (
+                                    x.jsxs("div", {
+                                        className: "relative cursor-pointer group h-[15rem]",
+                                        onClick: () => handlePlayVideo(index),
+                                        children: [
+                                            x.jsx("img", {
+                                                src: youtubeThumbnail,
+                                                alt: `Video thumbnail ${index + 1}`,
+                                                className: "w-full h-full object-cover"
+                                            }),
+                                            
+                                            x.jsx("div", {
+                                                className: "absolute inset-0 flex justify-center items-center  bg-opacity-30",
+                                                children: x.jsx("div", {
+                                                    className: "bg-white rounded-full flex justify-center items-center",
+                                                    style:{
+                                                      width:'3rem',
+                                                      height:'3rem'
+                                                    },
+                                                    children: x.jsx("span", {
+                                                        className: "text-2xl text-[#005774] ml-1",
+                                                        children: "▶"
+                                                    })
+                                                })
+                                            }),
+                                          
+                                        ]
+                                    })
+                                )
+                            ]
+                        });
+                    })
+                })
+            ]
+        });
+    };
+
+    // 15. Function to render related events sidebar
+    const renderRelatedEvents = () => {
+        const relatedEvents = Array.isArray(events) ? events.slice(-3) : [];
+        
+        return x.jsxs("div", {
+            className: "lg:col-span-4 col-span-full mt-[-0.4rem]",
+            children: [
+                x.jsx("h1", {
+                    className: "text-[1.3rem] text-[#333333] font-bold",
+                    children: Qe.t("Events")
+                }),
+                x.jsx("div", {
+                    style: { boxShadow: '0px -2px 4px 0px #00000040' },
+                    className: "w-full h-[2rem] mt-[0.5rem] mb-[1rem] rounded-full bg-[#FFC400]"
+                }),
+                ...relatedEvents.map((event) =>
+                    x.jsxs("div", {
+                        key: event.id,
+                        className: "flex flex-col space-y-2 mb-6 cursor-pointer hover:shadow-lg transition-shadow p-2 rounded-lg",
+                        onClick: () => {
+                            window.location.href = `/events/${event.id}`;
+                        },
+                        children: [
+                            event?.banner && x.jsx("img", {
+                                className: "w-full h-[15rem] object-cover rounded-2xl",
+                                src: event.banner,
+                                alt: event.title,
+                                loading: "lazy"
+                            }),
+                            x.jsxs("div", {
+                                className: "flex justify-between",
+                                children: [
+                                    x.jsx("h1", {
+                                        className: "font-bold text-[#002F3C] text-[1rem]",
+                                        children: event.title
+                                    }),
+                                    x.jsx("p", {
+                                        className: "text-[0.8rem] text-[#333333]",
+                                        children: event.date
+                                    })
+                                ]
+                            }),
+                            x.jsx("p", {
+                                className: "text-[0.8rem] text-[#959595] line-clamp-3",
+                                children: event.description
+                            })
+                        ]
+                    })
+                )
+            ]
+        });
+    };
+
+    // 16. Function to render image gallery for desktop
+    const renderImageGallery = () => {
+        if (!eventData?.section_image || !Array.isArray(eventData.section_image) || eventData.section_image.length === 0) {
+            return null;
+        }
+        
+        return x.jsxs("div", {
+            className: "mt-[1.5rem] relative",
+            children: [
+                x.jsxs("div", {
+                    className: "relative w-full h-[28rem] overflow-hidden rounded-3xl shadow-xl",
+                    children: [
+                        x.jsx("img", {
+                            className: "w-full h-full object-cover transition-all duration-700",
+                            src: eventData.section_image[currentImageIndex],
+                            alt: `Event image ${currentImageIndex + 1}`,
+                            loading: "lazy"
+                        }),                    
+                    ]
+                }),
+
+                eventData.section_image.length > 1 && x.jsx("div", {
+                    className: "flex justify-center space-x-3 mt-4",
+                    children: eventData.section_image.map((_, index) =>
+                        x.jsx("button", {
+                            onClick: () => goToImage(index),
+                            style: {
+                                backgroundColor: index === currentImageIndex ? '#005774' : '#C4C4C4',
+                                transform: index === currentImageIndex ? 'scale(110%)' : 'scale(100%)'
+                            },
+                            className: `w-3 h-3 rounded-full transition-all duration-300 hover:scale-125`,
+                            "aria-label": `Go to image ${index + 1}`,
+                            key: index
+                        })
+                    )
+                })
+            ]
+        });
+    };
+
+    // 17. Function to render image gallery for mobile
+    const renderMobileImageGallery = () => {
+        if (!eventData?.section_image || !Array.isArray(eventData.section_image) || eventData.section_image.length === 0) {
+            return null;
+        }
+        
+        return x.jsxs("div", {
+            className: "mt-[1.5rem] relative",
+            children: [
+                x.jsxs("div", {
+                    className: "relative w-full h-[20rem] overflow-hidden rounded-3xl",
+                    children: [
+                        x.jsx("img", {
+                            className: "w-full h-full object-cover transition-all duration-700",
+                            src: eventData.section_image[currentImageIndex],
+                            alt: `Event image ${currentImageIndex + 1}`,
+                            loading: "lazy"
+                        }),                       
+                    ]
+                }),
+
+                eventData.section_image.length > 1 && x.jsx("div", {
+                    className: "flex justify-center items-center space-x-3 mt-4 mb-2",
+                    children: eventData.section_image.map((_, index) =>
+                        x.jsx("button", {
+                            onClick: () => goToImage(index),
+                            style: {
+                                backgroundColor: index === currentImageIndex ? '#005774' : '#C4C4C4',
+                                transform: index === currentImageIndex ? 'scale(1.2)' : 'scale(1)',
+                                width: index === currentImageIndex ? '12px' : '10px',
+                                height: index === currentImageIndex ? '12px' : '10px',
+                            },
+                            className: "rounded-full transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-[#005774]",
+                            "aria-label": `Go to image ${index + 1}`,
+                            key: index
+                        })
+                    )
+                })
+            ]
+        });
+    };
+
+    // 18. Function to render desktop content
+    const renderDesktopContent = () => {
+        return x.jsxs("div", {
+            className: "lg:block hidden",
+            children: [
+                x.jsxs("div", {
+                    className: "relative lg:mt-[3rem] mt-0 container4 mx-auto",
+                    children: [
+                        x.jsxs("div", {
+                            className: "w-full lg:-h-[30rem] h-[20rem] rounded-3xl mx-auto",
+                            children: [
+                                x.jsx("div", {
+                                    className: "absolute rounded-3xl w-full h-full bg-cover bg-center -z-10 transition-all duration-700",
+                                    style: {
+                                        backgroundImage: eventData?.banner ? `url(${eventData.banner})` : undefined,
+                                        backgroundRepeat: "no-repeat",
+                                        backgroundSize: "cover"
+                                    }
+                                })
+                            ]
+                        })
+                    ]
+                }),
+
+                x.jsxs("div", {
+                    className: "grid lg:grid-cols-12 grid-cols-1 gap-[2rem] mt-[3rem] container4 mx-auto",
+                    children: [
+                        x.jsxs("div", {
+                            className: "lg:col-span-8 col-span-full",
+                            children: [
+                                x.jsxs("div", {
+                                    className: "flex justify-between items-center mb-4",
+                                    children: [
+                                        x.jsx("h1", {
+                                            className: "font-bold text-[1.5rem] text-[#333333]",
+                                            children: eventData?.title
+                                        }),
+                                        x.jsx("p", {
+                                            className: "text-[#333333] text-[0.8rem]",
+                                            children: eventData?.date
+                                        })
+                                    ]
+                                }),
+                                x.jsx("p", {
+                                    className: "text-[#333333] text-[1.1rem] leading-[2rem] mb-6",
+                                    children: eventData?.description
+                                }),
+
+                                renderImageGallery(),
+
+                                eventData?.section_title && x.jsx("h2", {
+                                    className: "font-bold text-[1.5rem] text-[#333333] mt-[1.5rem] mb-4",
+                                    children: eventData.section_title
+                                }),
+                                eventData?.section_description && x.jsx("p", {
+                                    className: "text-[#333333] text-[1.1rem] mb-6",
+                                    children: eventData.section_description
+                                }),
+                                
+                                renderDesktopVideoGrid()
+                            ]
+                        }),
+
+                        renderRelatedEvents()
+                    ]
+                })
+            ]
+        });
+    };
+
+    // 19. Function to render mobile content
+    const renderMobileContent = () => {
+        return x.jsxs("div", {
+            className: "lg:hidden block",
+            children: [
+                x.jsxs("div", {
+                    className: "relative lg:mt-[3rem] mt-0",
+                    children: [
+                        x.jsxs("div", {
+                            className: "w-full lg:-h-[30rem] h-[20rem] mx-auto",
+                            children: [
+                                x.jsx("div", {
+                                    className: "absolute w-full h-full bg-cover bg-center -z-10 transition-all duration-700",
+                                    style: {
+                                        backgroundImage: eventData?.banner ? `url(${eventData.banner})` : undefined,
+                                        backgroundRepeat: "no-repeat",
+                                        backgroundSize: "cover"
+                                    }
+                                })
+                            ]
+                        })
+                    ]
+                }),
+
+                x.jsxs("div", {
+                    className: "grid lg:grid-cols-12 grid-cols-1 gap-[2rem] mt-[3rem] container4 mx-auto",
+                    children: [
+                        x.jsxs("div", {
+                            className: "lg:col-span-8 col-span-full",
+                            children: [
+                                x.jsxs("div", {
+                                    className: "flex justify-between items-center mb-4",
+                                    children: [
+                                        x.jsx("h1", {
+                                            className: "font-bold text-[1.5rem] text-[#333333]",
+                                            children: eventData?.title
+                                        }),
+                                        x.jsx("p", {
+                                            className: "text-[#333333] text-[0.8rem]",
+                                            children: eventData?.date,
+                                        })
+                                    ]
+                                }),
+                                x.jsx("p", {
+                                    className: "text-[#333333] text-[1.1rem] leading-[2rem] mb-6",
+                                    children: eventData?.description
+                                }),
+
+                                renderMobileImageGallery(),
+
+                                eventData?.section_title && x.jsx("h2", {
+                                    className: "font-bold text-[1.5rem] text-[#333333] mt-[1.5rem] mb-4",
+                                    children: eventData.section_title
+                                }),
+                                eventData?.section_description && x.jsx("p", {
+                                    className: "text-[#333333] text-[1.1rem] mb-6",
+                                    children: eventData.section_description
+                                }),
+                                
+                                renderMobileVideoGrid()
+                            ]
+                        }),
+
+                        renderRelatedEvents()
+                    ]
+                })
+            ]
+        });
+    };
+
+    // Set up message listener for YouTube API
     N.useEffect(() => {
-      if (!e?.section_image || !Array.isArray(e.section_image) || e.section_image.length <= 1) {
-        return;
-      }
-
-      const interval = setInterval(() => {
-        setCurrentImageIndex((prevIndex) =>
-          prevIndex === e.section_image.length - 1 ? 0 : prevIndex + 1
-        );
-      }, 5000); // Change image every 5 seconds
-
-      return () => clearInterval(interval);
-    }, [e?.section_image]);
-
-    // set id once on mount
-    N.useEffect(() => {
-      m(id);
+        window.addEventListener('message', handleYouTubeMessage);
+        
+        return () => {
+            window.removeEventListener('message', handleYouTubeMessage);
+        };
     }, []);
 
+    // Auto slide interval for images
     N.useEffect(() => {
-      if (!p) return;
-
-      (async () => {
-        try {
-          f(true);
-
-          // Get language from localStorage, URL, or default to 'en'
-          const lang = localStorage.getItem('lang') || 
-                      localStorage.getItem('language') || 
-                      (window.location.pathname.includes('/ar/') ? 'ar' : 'en') || 
-                      'en';
-          
-          // Create headers with lang parameter
-          const headers = {
-            'lang': lang,
-            'Accept-Language': lang
-          };
-
-          // First API call with lang header
-          const A = await yt.get("https://www.in-group.iq/api/events", { headers });
-          o(A.data?.data || []);
-
-          // Second API call with lang header
-          const b = await yt.get(
-            "https://www.in-group.iq/api/event?id=" + p,
-            { headers }
-          );
-          u(b.data);
-
-          y(null);
-        } catch (b) {
-          console.error("Error fetching data:", b);
-          y("Failed to fetch data");
-        } finally {
-          f(false);
+        if (!eventData?.section_image || !Array.isArray(eventData.section_image) || eventData.section_image.length <= 1) {
+            return;
         }
-      })();
-    }, [p]);
 
-    // Go to specific image
-    const goToImage = (index) => {
-      setCurrentImageIndex(index);
-    };
+        const interval = setInterval(() => {
+            setCurrentImageIndex((prevIndex) =>
+                prevIndex === eventData.section_image.length - 1 ? 0 : prevIndex + 1
+            );
+        }, 5000);
 
-    // Handle video play
-    const handlePlayVideo = (index) => {
-      setPlayingVideoIndex(index);
-    };
+        return () => clearInterval(interval);
+    }, [eventData?.section_image]);
 
-    // Handle video pause/stop
-    const handleStopVideo = () => {
-      setPlayingVideoIndex(null);
-    };
+    // Set event ID on mount
+    N.useEffect(() => {
+        setEventId(id);
+    }, [id]);
 
-    // Handle video ended
-    const handleVideoEnded = () => {
-      setPlayingVideoIndex(null);
-    };
+    // Fetch data when eventId changes
+    N.useEffect(() => {
+        fetchEventData();
+    }, [eventId]);
 
-    // Loading state
-    if (s) {
-      return x.jsx("div", {
-        className: "fixed inset-0 bg-white z-50 flex justify-center items-center",
-        children: x.jsx("div", {
-          className: "w-16 h-16 border-4 border-[#005774] border-t-transparent rounded-full animate-spin"
-        })
-      });
+    // Render based on state
+    if (isLoading) {
+        return renderLoading();
     }
 
-    // Error state
-    if (d) {
-      return x.jsx("div", { children: d });
+    if (error) {
+        return renderError();
     }
 
-    // Check if e exists before rendering
-    if (!e) {
-      return x.jsx("div", {
-        children: "Event not found"
-      });
+    if (!eventData) {
+        return renderNotFound();
     }
 
-    // Check if section_image is an array
-    const hasImages = e?.section_image && Array.isArray(e.section_image) && e.section_image.length > 0;
-    
-    // Check if video data exists
-    const hasVideos = e?.video && Array.isArray(e.video) && e.video.length > 0;
-
-    // Video Grid Component - Fixed without black background
-    const VideoGrid = hasVideos && x.jsxs("div", {
-      className: "mt-[2rem]",
-      children: [
-        // Grid title (optional)
-        e?.video_title && x.jsx("h2", {
-          className: "font-bold text-[1.5rem] text-[#333333] mb-4",
-          children: e.video_title
-        }),
-        
-        // Grid container
-        x.jsx("div", {
-          className: "grid lg:grid-cols-2 grid-cols-1 gap-6",
-          children: e.video.map((videoItem, index) => 
-            x.jsxs("div", {
-              key: index,
-              className: "relative overflow-hidden rounded-2xl",
-              children: [
-                // Video Player (shown when playing) - No black background
-                playingVideoIndex === index && x.jsxs("div", {
-                  className: "relative w-full h-[20rem]",
-                  children: [
-                    x.jsx("video", {
-                      src: videoItem.video,
-                      className: "w-full h-full object-cover",
-                      controls: true,
-                      autoPlay: true,
-                      onEnded: handleVideoEnded,
-                      children: x.jsx("source", {
-                        src: videoItem.video,
-                        type: "video/mp4"
-                      })
-                    }),
-                    
-                    // Close video button
-                    x.jsx("button", {
-                      onClick: handleStopVideo,
-                      className: "absolute top-2 right-2 z-10 bg-white bg-opacity-80 text-gray-800 rounded-full w-8 h-8 flex items-center justify-center hover:bg-opacity-100 transition-all shadow-md",
-                      children: x.jsx("span", {
-                        className: "text-lg font-bold",
-                        children: "×"
-                      })
-                    })
-                  ]
-                }),
-                
-                // Thumbnail image (shown when not playing) - No hover effects, play button always visible in center
-                playingVideoIndex !== index && x.jsxs("div", {
-                  className: "relative cursor-pointer",
-                  onClick: () => handlePlayVideo(index),
-                  children: [
-                    x.jsx("img", {
-                      src: videoItem.image,
-                      alt: `Video thumbnail ${index + 1}`,
-                      className: "w-full h-[20rem] object-cover"
-                    }),
-                    
-                    // Play button overlay - Always visible in center
-                    x.jsxs("div", {
-                      className: "absolute inset-0 flex justify-center items-center bg-opacity-20",
-                      children: [
-                        x.jsx("div", {
-                          className: "w-16 h-16 bg-white rounded-full flex justify-center items-center shadow-lg",
-                          children: x.jsx("span", {
-                            className: "text-3xl text-[#005774] ml-1",
-                            children: "▶"
-                          })
-                        })
-                      ]
-                    }),
-                    
-                    // Optional video title or description
-                    videoItem.title && x.jsx("div", {
-                      className: "absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black to-transparent p-4",
-                      children: x.jsx("h3", {
-                        className: "text-white font-semibold text-lg",
-                        children: videoItem.title
-                      })
-                    })
-                  ]
-                })
-              ]
-            })
-          )
-        })
-      ]
-    });
-
-    // Mobile Video Grid Component - Same styling as desktop
-    const MobileVideoGrid = hasVideos && x.jsxs("div", {
-      className: "mt-[2rem]",
-      children: [
-        e?.video_title && x.jsx("h2", {
-          className: "font-bold text-[1.5rem] text-[#333333] mb-4",
-          children: e.video_title
-        }),
-        
-        x.jsx("div", {
-          className: "grid grid-cols-1 gap-6",
-          children: e.video.map((videoItem, index) => 
-            x.jsxs("div", {
-              key: index,
-              className: "relative overflow-hidden rounded-2xl",
-              children: [
-                // Video Player (shown when playing) - No black background
-                playingVideoIndex === index && x.jsxs("div", {
-                  className: "relative w-full h-[15rem]",
-                  children: [
-                    x.jsx("video", {
-                      src: videoItem.video,
-                      className: "w-full h-full object-cover",
-                      controls: true,
-                      autoPlay: true,
-                      onEnded: handleVideoEnded,
-                      children: x.jsx("source", {
-                        src: videoItem.video,
-                        type: "video/mp4"
-                      })
-                    }),
-                    
-                    // Close video button
-                    x.jsx("button", {
-                      onClick: handleStopVideo,
-                      className: "absolute top-2 right-2 z-10 bg-white bg-opacity-80 text-gray-800 rounded-full w-8 h-8 flex items-center justify-center hover:bg-opacity-100 transition-all shadow-md",
-                      children: x.jsx("span", {
-                        className: "text-lg font-bold",
-                        children: "×"
-                      })
-                    })
-                  ]
-                }),
-                
-                // Thumbnail image (shown when not playing) - No hover effects, play button always visible in center
-                playingVideoIndex !== index && x.jsxs("div", {
-                  className: "relative cursor-pointer",
-                  onClick: () => handlePlayVideo(index),
-                  children: [
-                    x.jsx("img", {
-                      src: videoItem.image,
-                      alt: `Video thumbnail ${index + 1}`,
-                      className: "w-full h-[15rem] object-cover"
-                    }),
-                    
-                    // Play button overlay - Always visible in center
-                    x.jsxs("div", {
-                      className: "absolute inset-0 flex justify-center items-center bg-opacity-20",
-                      children: [
-                        x.jsx("div", {
-                          className: "w-[3rem] h-[3rem] bg-white rounded-full flex justify-center items-center shadow-lg",
-                          children: x.jsx("span", {
-                            className: "text-2xl text-[#005774] ml-1",
-                            children: "▶"
-                          })
-                        })
-                      ]
-                    }),
-                    
-                    videoItem.title && x.jsx("div", {
-                      className: "absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black to-transparent p-3",
-                      children: x.jsx("h3", {
-                        className: "text-white font-semibold text-base",
-                        children: videoItem.title
-                      })
-                    })
-                  ]
-                })
-              ]
-            })
-          )
-        })
-      ]
-    });
-
-    // Main content - Desktop version (lg:block hidden)
-    const desktopContent = x.jsxs("div", {
-      className: "lg:block hidden",
-      children: [
-        // Banner section
-        x.jsxs("div", {
-          className: "relative lg:mt-[3rem] mt-0 container4 mx-auto",
-          children: [
-            x.jsxs("div", {
-              className: "w-full lg:-h-[30rem] h-[20rem] rounded-3xl mx-auto",
-              children: [
-                // Background Image
-                x.jsx("div", {
-                  className: "absolute rounded-3xl w-full h-full bg-cover bg-center -z-10 transition-all duration-700",
-                  style: {
-                    backgroundImage: e?.banner ? `url(${e.banner})` : undefined,
-                    backgroundRepeat: "no-repeat",
-                  }
-                })
-              ]
-            })
-          ]
-        }),
-
-        // Content grid
-        x.jsxs("div", {
-          className: "grid lg:grid-cols-12 grid-cols-1 gap-[2rem] mt-[3rem] container4 mx-auto",
-          children: [
-            // First column - Main content
-            x.jsxs("div", {
-              className: "lg:col-span-8 col-span-full",
-              children: [
-                x.jsxs("div", {
-                  className: "flex justify-between",
-                  children: [
-                    x.jsx("h1", {
-                      className: "font-bold text-[1.5rem] text-[#333333]",
-                      children: e?.title
-                    }),
-                    x.jsx("p", {
-                      className: "text-[#333333] text-[0.8rem]",
-                      children: e?.date
-                    })
-                  ]
-                }),
-                x.jsx("p", {
-                  className: "text-[#333333] text-[1.1rem] leading-[2rem]",
-                  children: e?.description
-                }),
-
-                // Slider Section for multiple images
-                hasImages && x.jsxs("div", {
-                  className: "mt-[1.5rem] relative",
-                  children: [
-                    // Main Image Container
-                    x.jsxs("div", {
-                      className: "relative w-full h-[28rem] overflow-hidden rounded-3xl",
-                      children: [
-                        // Current Image
-                        x.jsx("img", {
-                          className: "w-full h-full object-cover transition-all duration-700",
-                          src: e.section_image[currentImageIndex],
-                        }),                    
-                      ]
-                    }),
-
-                    // Pagination Dots - Gray for inactive, blue for active
-                    e.section_image.length > 1 && x.jsx("div", {
-                      className: "flex justify-center space-x-3 mt-4",
-                      children: e.section_image.map((_, index) =>
-                        x.jsx("button", {
-                          onClick: () => goToImage(index),
-                          style: {
-                            backgroundColor: index === currentImageIndex ? '#005774' : '#C4C4C4',
-                            transform: index === currentImageIndex ? 'scale(110%)' : 'scale(100%)'
-                          },
-                          className: `w-3 h-3 rounded-full transition-all duration-300`,
-                          "aria-label": `Go to image ${index + 1}`
-                        }, index)
-                      )
-                    })
-                  ]
-                }),
-
-                e?.section_title && x.jsx("h1", {
-                  className: "font-bold text-[1.5rem] text-[#333333] mt-[1.5rem]",
-                  children: e?.section_title
-                }),
-                e?.section_description && x.jsx("p", {
-                  className: "text-[#333333] text-[1.1rem]",
-                  children: e?.section_description
-                }),
-                
-                // Video Grid Section
-                VideoGrid
-              ]
-            }),
-
-            // Second column - Events sidebar
-            x.jsxs("div", {
-              className: "lg:col-span-4 col-span-full mt-[-0.4rem]",
-              children: [
-                x.jsx("h1", {
-                  className: "text-[1.3rem] text-[#333333] font-bold",
-                  children: Qe.t("Events")
-                }),
-                x.jsx("div", {
-                  style: { boxShadow: '0px -2px 4px 0px #00000040' },
-                  className: "w-full h-[2rem] mt-[0.5rem] mb-[1rem] rounded-full bg-[#FFC400]"
-                }),
-                ...((Array.isArray(r) ? r : [])?.slice(-3)?.map((event) =>
-                  x.jsxs("div", {
-                    key: event.id,
-                    className: "flex flex-col space-y-2 mb-6",
-                    children: [
-                      event?.banner && x.jsx("img", {
-                        className: "w-full h-[15rem] object-cover rounded-2xl mt-[1rem]",
-                        src: event.banner,
-                      }),
-                      x.jsxs("div", {
-                        className: "flex justify-between",
-                        children: [
-                          x.jsx("h1", {
-                            className: "font-bold text-[#002F3C] text-[1rem]",
-                            children: event.title
-                          }),
-                          x.jsx("p", {
-                            className: "text-[0.8rem] text-[#333333]",
-                            children: event.date
-                          })
-                        ]
-                      }),
-                      x.jsx("p", {
-                        className: "text-[0.8rem] text-[#959595] line-clamp-3",
-                        children: event.description
-                      })
-                    ]
-                  })
-                ) || [])
-              ]
-            })
-          ]
-        })
-      ]
-    });
-
-    // Mobile version (lg:hidden block)
-    const mobileContent = x.jsxs("div", {
-      className: "lg:hidden block",
-      children: [
-        // Banner section
-        x.jsxs("div", {
-          className: "relative lg:mt-[3rem] mt-0",
-          children: [
-            x.jsxs("div", {
-              className: "w-full lg:-h-[30rem] h-[20rem] mx-auto",
-              children: [
-                // Background Image
-                x.jsx("div", {
-                  className: "absolute w-full h-full bg-cover bg-center -z-10 transition-all duration-700",
-                  style: {
-                    backgroundImage: e?.banner ? `url(${e.banner})` : undefined,
-                    backgroundRepeat: "no-repeat",
-                  }
-                })
-              ]
-            })
-          ]
-        }),
-
-        // Content grid
-        x.jsxs("div", {
-          className: "grid lg:grid-cols-12 grid-cols-1 gap-[2rem] mt-[3rem] container4 mx-auto",
-          children: [
-            // First column - Main content
-            x.jsxs("div", {
-              className: "lg:col-span-8 col-span-full",
-              children: [
-                x.jsxs("div", {
-                  className: "flex justify-between",
-                  children: [
-                    x.jsx("h1", {
-                      className: "font-bold text-[1.5rem] text-[#333333]",
-                      children: e?.title
-                    }),
-                    x.jsx("p", {
-                      className: "text-[#333333] text-[0.8rem]",
-                      children: e?.date,
-                    })
-                  ]
-                }),
-                x.jsx("p", {
-                  className: "text-[#333333] text-[1.1rem] leading-[2rem]",
-                  children: e?.description
-                }),
-
-                // Slider Section for mobile
-                hasImages && x.jsxs("div", {
-                  className: "mt-[1.5rem] relative",
-                  children: [
-                    // Main Image Container
-                    x.jsxs("div", {
-                      className: "relative w-full h-[20rem] overflow-hidden rounded-3xl",
-                      children: [
-                        // Current Image
-                        x.jsx("img", {
-                          className: "w-full h-full object-cover transition-all duration-700",
-                          src: e.section_image[currentImageIndex],
-                        }),                       
-                      ]
-                    }),
-
-                    // Pagination Dots for mobile - Improved visibility
-                    e.section_image.length > 1 && x.jsx("div", {
-                      className: "flex justify-center items-center space-x-3 mt-4 mb-2",
-                      children: e.section_image.map((_, index) =>
-                        x.jsxs("button", {
-                          onClick: () => goToImage(index),
-                          style: {
-                            backgroundColor: index === currentImageIndex ? '#005774' : '#C4C4C4',
-                            transform: index === currentImageIndex ? 'scale(1.2)' : 'scale(1)',
-                            width: index === currentImageIndex ? '12px' : '10px',
-                            height: index === currentImageIndex ? '12px' : '10px',
-                          },
-                          className: "rounded-full transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-[#005774]",
-                          "aria-label": `Go to image ${index + 1}`,
-                          key: index
-                        })
-                      )
-                    })
-                  ]
-                }),
-
-                e?.section_title && x.jsx("h1", {
-                  className: "font-bold text-[1.5rem] text-[#333333] mt-[1.5rem]",
-                  children: e?.section_title
-                }),
-                e?.section_description && x.jsx("p", {
-                  className: "text-[#333333] text-[1.1rem]",
-                  children: e?.section_description
-                }),
-                
-                // Video Grid Section for Mobile
-                MobileVideoGrid
-              ]
-            }),
-
-            // Second column - Events sidebar
-            x.jsxs("div", {
-              className: "lg:col-span-4 col-span-full mt-[-0.4rem]",
-              children: [
-                x.jsx("h1", {
-                  className: "text-[1.3rem] text-[#333333] font-bold",
-                  children: Qe.t("Events")
-                }),
-                x.jsx("div", {
-                  style: { boxShadow: '0px -2px 4px 0px #00000040' },
-                  className: "w-full h-[2rem] mt-[0.5rem] mb-[1rem] rounded-full bg-[#FFC400]"
-                }),
-                ...((Array.isArray(r) ? r : [])?.slice(-3)?.map((event) =>
-                  x.jsxs("div", {
-                    key: event.id,
-                    className: "flex flex-col space-y-2 mb-6",
-                    children: [
-                      event?.banner && x.jsx("img", {
-                        className: "w-full h-[15rem] object-cover rounded-2xl mt-[1rem]",
-                        src: event.banner,
-                        alt: event.title
-                      }),
-                      x.jsxs("div", {
-                        className: "flex justify-between",
-                        children: [
-                          x.jsx("h1", {
-                            className: "font-bold text-[#002F3C] text-[1rem]",
-                            children: event.title
-                          }),
-                          x.jsx("p", {
-                            className: "text-[0.8rem] text-[#333333]",
-                            children: event.date
-                          })
-                        ]
-                      }),
-                      x.jsx("p", {
-                        className: "text-[0.8rem] text-[#959595] line-clamp-3",
-                        children: event.description
-                      })
-                    ]
-                  })
-                ) || [])
-              ]
-            })
-          ]
-        })
-      ]
-    });
-
-    // Return both versions wrapped in a fragment
     return x.jsxs(N.Fragment, {
-      children: [desktopContent, mobileContent]
+        children: [renderDesktopContent(), renderMobileContent()]
     });
-  },
+},
   MA = () => {
     const { id: a } = ul(),
       { data: n, isLoading: i, error: s } = CA(a);
